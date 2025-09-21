@@ -1,0 +1,80 @@
+trigger:
+  branches:
+    include:
+      - main
+
+variables:
+  AWS_REGION: 'us-east-1'
+  ACCOUNT_ID: '220872167971'   # replace with your AWS account ID
+  ECR_REPO: 'my-app'
+  EKS_CLUSTER_NAME: 'my-eks-cluster'
+  awsAccessKey: '*******************'
+  awsSecretKey: '********************'
+
+stages:
+# ================== Build & Push Docker Image ==================
+- stage: BuildPush
+  displayName: Build and Push Docker Image
+  jobs:
+  - job: Build
+    displayName: Build Docker Image and Push to ECR
+    pool:
+      vmImage: 'ubuntu-latest'
+    steps:
+    - checkout: self
+
+    - script: |
+        set -e
+        echo "==== DEBUG: Current working directory ===="
+        pwd
+        echo "==== DEBUG: List files ===="
+        ls -la
+
+        echo "Logging into AWS ECR..."
+        aws ecr get-login-password --region $(AWS_REGION) \
+          | docker login --username AWS --password-stdin $(ACCOUNT_ID).dkr.ecr.$(AWS_REGION).amazonaws.com
+
+        echo "Building Docker image..."
+        docker build -t $(ECR_REPO):$(Build.BuildId) .
+
+        echo "Tagging Docker image..."
+        docker tag $(ECR_REPO):$(Build.BuildId) $(ACCOUNT_ID).dkr.ecr.$(AWS_REGION).amazonaws.com/$(ECR_REPO):$(Build.BuildId)
+
+        echo "Pushing Docker image to ECR..."
+        docker push $(ACCOUNT_ID).dkr.ecr.$(AWS_REGION).amazonaws.com/$(ECR_REPO):$(Build.BuildId)
+      env:
+        AWS_ACCESS_KEY_ID: $(awsAccessKey)
+        AWS_SECRET_ACCESS_KEY: $(awsSecretKey)
+
+# ================== Deploy to EKS ==================
+- stage: Deploy
+  displayName: Deploy to EKS
+  dependsOn: BuildPush
+  jobs:
+  - job: Deploy
+    displayName: Update EKS Deployment
+    pool:
+      vmImage: 'ubuntu-latest'
+    steps:
+    - checkout: self
+
+    - script: |
+        echo "Current directory:"
+        pwd
+        echo "Files in current directory:"
+        ls -R
+
+    - script: |
+        set -e
+        echo "Updating kubeconfig for EKS..."
+        aws eks update-kubeconfig --region $(AWS_REGION) --name $(EKS_CLUSTER_NAME)
+
+        echo "Applying Kubernetes manifests..."
+        kubectl apply -f k8s/deployment.yaml
+        kubectl apply -f k8s/service.yaml
+
+        echo "Updating deployment image..."
+        kubectl set image deployment/myapp myapp=$(ACCOUNT_ID).dkr.ecr.$(AWS_REGION).amazonaws.com/$(ECR_REPO):$(Build.BuildId)
+      env:
+        AWS_ACCESS_KEY_ID: $(awsAccessKey)
+        AWS_SECRET_ACCESS_KEY: $(awsSecretKey)
